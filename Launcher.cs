@@ -31,6 +31,91 @@ internal static partial class Launcher
     public static bool IsShellApp(string s) =>
         s.StartsWith(AppsFolderPrefix, StringComparison.OrdinalIgnoreCase) && s.Length > AppsFolderPrefix.Length;
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> CommandCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 경로 없이 적은 명령을 실제 파일로 바꾼다. 대상이 "notepad"·"appwiz.cpl" 처럼 이름만 있거나 "control appwiz.cpl" 처럼
+    /// 명령 뒤에 인수가 붙어 있어도 된다 (PATH·시스템 폴더·App Paths 에서 찾는다). 인수는 대상에서 떼어 낸 것 + 인수 칸의 것을 이어서 돌려준다.
+    /// 이미 있는 파일·폴더 경로이거나 찾지 못하면 false.
+    /// </summary>
+    public static bool TryResolveCommand(string target, string? userArgs, out string path, out string args)
+    {
+        path = ""; args = userArgs ?? "";
+        target = target.Trim();
+        if (target.Length == 0 || File.Exists(target) || Directory.Exists(target)) return false;
+
+        var found = FindCommand(target);
+        if (found != null) { path = found; return true; }
+
+        int sp = target.IndexOf(' ');
+        if (sp > 0)
+        {
+            found = FindCommand(target[..sp]);
+            if (found != null)
+            {
+                path = found;
+                args = (target[(sp + 1)..].Trim() + " " + (userArgs ?? "")).Trim();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>명령 이름 하나를 PATH 등에서 찾아 전체 경로로. 경로가 들어 있으면 그 파일만 본다.</summary>
+    public static string? FindCommand(string name)
+    {
+        name = name.Trim().Trim('"');
+        if (name.Length == 0) return null;
+        if (CommandCache.TryGetValue(name, out var cached) && File.Exists(cached)) return cached;
+
+        string? hit = null;
+        if (name.IndexOfAny(new[] { '\\', '/', ':' }) >= 0)
+        {
+            if (File.Exists(name)) hit = Path.GetFullPath(name);
+        }
+        else
+        {
+            bool hasExt = Path.GetExtension(name).Length > 0;
+            var exts = (Environment.GetEnvironmentVariable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD;.MSC;.CPL")
+                .Split(';', StringSplitOptions.RemoveEmptyEntries);
+            var dirs = new List<string> { Environment.SystemDirectory, Environment.GetFolderPath(Environment.SpecialFolder.Windows) };
+            dirs.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries).Select(d => d.Trim().Trim('"')));
+            foreach (var d in dirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (!Directory.Exists(d)) continue;
+                    if (hasExt) { var p = Path.Combine(d, name); if (File.Exists(p)) { hit = p; break; } }
+                    foreach (var e in exts) { var p = Path.Combine(d, name + e); if (File.Exists(p)) { hit = p; break; } }
+                    if (hit != null) break;
+                }
+                catch { }
+            }
+            hit ??= FindAppPath(hasExt ? name : name + ".exe");
+        }
+        if (hit != null) CommandCache[name] = hit;
+        return hit;
+    }
+
+    /// <summary>실행 창(Win+R)이 쓰는 App Paths 등록에서 찾는다 (예: chrome, winword).</summary>
+    static string? FindAppPath(string exeName)
+    {
+        foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+        {
+            try
+            {
+                using var k = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName);
+                if (k?.GetValue(null) is string v)
+                {
+                    v = Expand(v);
+                    if (File.Exists(v)) return v;
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
     public static bool IsList(string path) =>
         path.EndsWith(AppInfo.Extension, StringComparison.OrdinalIgnoreCase);
 
@@ -52,11 +137,18 @@ internal static partial class Launcher
             }
 
             bool isDir = Directory.Exists(target);
-            if (!isDir && !File.Exists(target)) return Loc.F("err_target_missing", target);
+            string args = it.Arguments ?? "";
+            if (!isDir && !File.Exists(target))
+            {
+                // "control appwiz.cpl"·"notepad" 처럼 경로 없이 적은 명령이면 실제 파일을 찾아 실행한다
+                if (!TryResolveCommand(target, args, out var resolved, out var resolvedArgs)) return Loc.F("err_target_missing", target);
+                target = resolved;
+                args = resolvedArgs;
+            }
 
             var psi = new ProcessStartInfo { UseShellExecute = true };
             psi.FileName = target;
-            if (!isDir) psi.Arguments = it.Arguments ?? "";
+            if (!isDir) psi.Arguments = args;
 
             var work = Expand(it.WorkDir);
             if (work.Length > 0 && Directory.Exists(work)) psi.WorkingDirectory = work;
@@ -113,6 +205,7 @@ internal static partial class Launcher
         var t = Expand(it.Target);
         try
         {
+            if (!File.Exists(t) && !Directory.Exists(t) && TryResolveCommand(t, "", out var resolved, out _)) t = resolved;
             if (File.Exists(t) || Directory.Exists(t))
                 Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + t + "\"") { UseShellExecute = true })?.Dispose();
         }

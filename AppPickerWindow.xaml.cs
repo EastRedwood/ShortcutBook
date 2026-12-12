@@ -23,7 +23,18 @@ public partial class AppPickerWindow : Window
         };
     }
 
-    void OnSearchChanged(object sender, TextChangedEventArgs e) { if (IsLoaded) ApplyFilter(); }
+    void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClearBtn.Visibility = SearchBox.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (IsLoaded) ApplyFilter();
+    }
+
+    void OnClearSearch(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.Focus();
+    }
 
     void ApplyFilter()
     {

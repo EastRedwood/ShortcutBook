@@ -714,7 +714,7 @@ public partial class MainWindow : Window
         else
         {
             var t = Launcher.Expand(vm.Item.Target);
-            bool local = t.Length > 0 && !Launcher.IsUrl(t) && (File.Exists(t) || Directory.Exists(t));
+            bool local = t.Length > 0 && !Launcher.IsUrl(t) && (File.Exists(t) || Directory.Exists(t) || Launcher.TryResolveCommand(t, "", out _, out _));
             menu.Items.Add(Mi("menu_run", () => ShowError(Launcher.Run(vm.Item, this)), t.Length > 0));
             menu.Items.Add(Mi("menu_open_location", () => Launcher.OpenLocation(vm.Item), local));
             menu.Items.Add(new Separator());

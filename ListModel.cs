@@ -128,16 +128,11 @@ public sealed class ItemVM : INotifyPropertyChanged
 
     public ImageSource? Icon { get { EnsureIcon(); return _icon; } }
 
-    public string FallbackGlyph
-    {
-        get
-        {
-            var t = Launcher.Expand(Item.Target);
-            if (Launcher.IsUrl(t)) return G.Globe;
-            if (Directory.Exists(t)) return G.Folder;
-            return G.File;
-        }
-    }
+    /// <summary>아이콘이 오기 전(또는 아이콘이 없을 때) 보이는 임시 그림. 폴더인지는 백그라운드에서 확인한 뒤 바뀐다.</summary>
+    public string FallbackGlyph { get { EnsureIcon(); return _glyph ?? G.File; } }
+
+    string? _glyph;
+    int _gen;
 
     public bool HasIcon { get { EnsureIcon(); return _icon != null; } }
 
@@ -151,8 +146,47 @@ public sealed class ItemVM : INotifyPropertyChanged
         _iconLoaded = true;
         _iconSize = size;
         var t = Launcher.Expand(Item.Target);
-        _missing = t.Length > 0 && !Launcher.IsUrl(t) && !Launcher.IsShellApp(t) && !File.Exists(t) && !Directory.Exists(t);
-        _icon = IconService.Get(Item, size);
+        bool isUrl = Launcher.IsUrl(t);
+        if (isUrl) _glyph = G.Globe;
+        else if (_glyph == null || _glyph == G.Globe) _glyph = G.File;
+
+        var item = Item;
+        if (!IconService.NeedsBackground(item))
+        {
+            // 웹 주소·대상 없음: 디스크를 읽지 않으므로 바로 처리한다
+            _gen++;
+            _missing = false;
+            _icon = IconService.Get(item, size);
+            return;
+        }
+
+        // 디스크를 읽어야 하는 항목: 지금은 임시 그림으로 두고, 백그라운드에서 읽는 대로 이 줄만 갱신한다
+        int gen = ++_gen;
+        IconService.Enqueue(() =>
+        {
+            bool missing = false;
+            string? glyph = null;
+            if (t.Length > 0 && !isUrl && !Launcher.IsShellApp(t))
+            {
+                bool file = File.Exists(t);
+                bool dir = !file && Directory.Exists(t);
+                missing = !file && !dir && !Launcher.TryResolveCommand(t, item.Arguments, out _, out _); // 경로 없이 적은 명령(control appwiz.cpl)은 있는 것으로 본다
+                if (dir) glyph = G.Folder;
+            }
+            var img = IconService.Get(item, size);
+            try
+            {
+                System.Windows.Application.Current?.Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() =>
+                {
+                    if (gen != _gen) return; // 그 사이 다시 읽도록 바뀐 줄의 옛 결과는 버린다
+                    _icon = img;
+                    _missing = missing;
+                    if (glyph != null) _glyph = glyph;
+                    Raise(string.Empty);
+                }));
+            }
+            catch { }
+        });
     }
 
     int _dropMark;

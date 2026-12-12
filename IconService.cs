@@ -15,6 +15,48 @@ internal static class IconService
 
     const int CacheLimit = 1500;
 
+    // 같은 아이콘을 여러 스레드(시작 때 미리 읽기 · 화면 행)가 동시에 읽지 않도록, 읽는 중인 것은 한 번만 읽고 나머지는 그 결과를 기다린다
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<ImageSource?>> Inflight = new();
+
+    // 화면 행의 아이콘 읽기 대기열: 가장 최근에 요청된 것(= 지금 화면에 보이는 행)부터 처리하고, 디스크가 막히지 않게 동시에 3개까지만 읽는다
+    static readonly Stack<Action> Pending = new();
+    static int _workers;
+    const int MaxWorkers = 3;
+
+    public static void Enqueue(Action job)
+    {
+        lock (Pending)
+        {
+            Pending.Push(job);
+            if (_workers >= MaxWorkers) return;
+            _workers++;
+        }
+        ThreadPool.UnsafeQueueUserWorkItem(_ => RunQueue(), null);
+    }
+
+    static void RunQueue()
+    {
+        while (true)
+        {
+            Action job;
+            lock (Pending)
+            {
+                if (Pending.Count == 0) { _workers--; return; }
+                job = Pending.Pop();
+            }
+            try { job(); } catch (Exception ex) { Log.Write("아이콘 작업 실패: " + ex.Message); }
+        }
+    }
+
+    /// <summary>파일·폴더 아이콘처럼 디스크를 읽어야 하는 항목이면 true (화면은 임시 아이콘을 먼저 보이고 백그라운드에서 읽는다). 웹 아이콘·대상 없음은 즉시 처리한다.</summary>
+    public static bool NeedsBackground(ListItem it)
+    {
+        if (string.IsNullOrWhiteSpace(it.IconPath) && WebIcons.TryTarget(it.Target, out _, out _)) return false;
+        if (!string.IsNullOrWhiteSpace(it.IconPath)) return true;
+        var t = Launcher.Expand(it.Target); // 디스크를 읽지 않는 검사만 한다 (UI 스레드에서 불리므로)
+        return t.Length > 0 && !Launcher.IsUrl(t);
+    }
+
     public static void Clear() => Cache.Clear();
 
     [DllImport("user32.dll")] static extern uint GetDpiForSystem();
@@ -37,7 +79,9 @@ internal static class IconService
         int px = (int)Math.Ceiling(logicalSize * Scale);
         var key = src + "|" + px;
         if (Cache.TryGetValue(key, out var hit)) return hit;
-        var img = Load(src, px);
+        var lazy = Inflight.GetOrAdd(key, _ => new Lazy<ImageSource?>(() => Load(src, px), LazyThreadSafetyMode.ExecutionAndPublication));
+        var img = lazy.Value;
+        ((ICollection<KeyValuePair<string, Lazy<ImageSource?>>>)Inflight).Remove(new KeyValuePair<string, Lazy<ImageSource?>>(key, lazy));
         if (cache)
         {
             if (Cache.Count >= CacheLimit) Cache.Clear(); // 아이콘은 필요하면 다시 읽는다
@@ -67,6 +111,22 @@ internal static class IconService
         if (!string.IsNullOrWhiteSpace(it.IconPath)) return Launcher.Expand(it.IconPath);
         var t = Launcher.Expand(it.Target);
         if (t.Length == 0 || Launcher.IsUrl(t)) return "";
+        if (Launcher.IsShellApp(t) || File.Exists(t) || Directory.Exists(t)) return t;
+        // 경로 없이 적은 명령(notepad, control appwiz.cpl): 실제 파일의 아이콘을 쓴다. control 로 .cpl/.msc 를 여는 것은 그 파일의 아이콘을 쓴다.
+        if (Launcher.TryResolveCommand(t, it.Arguments, out var exe, out var args))
+        {
+            if (Path.GetFileName(exe).Equals("control.exe", StringComparison.OrdinalIgnoreCase)
+                || Path.GetFileName(exe).Equals("mmc.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var first = args.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim('"');
+                if (!string.IsNullOrEmpty(first) && first.EndsWith(".cpl", StringComparison.OrdinalIgnoreCase) || first?.EndsWith(".msc", StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    var f = Launcher.FindCommand(first!);
+                    if (f != null) return f;
+                }
+            }
+            return exe;
+        }
         return t;
     }
 
@@ -99,7 +159,7 @@ internal static class IconService
                 return bi;
             }
 
-            if (ext is ".ico" or ".exe" or ".dll" or ".icl" || hasIndex)
+            if (ext is ".ico" or ".exe" or ".dll" or ".icl" or ".cpl" || hasIndex)
             {
                 var fromFile = ExtractIcon(path, idx, px);
                 if (fromFile != null) return fromFile;

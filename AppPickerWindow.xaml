@@ -14,8 +14,23 @@
         </Grid.RowDefinitions>
 
         <StackPanel Margin="16,14,16,8">
-            <TextBox x:Name="SearchBox" Style="{StaticResource PlainTextBox}" Padding="8,6" TextChanged="OnSearchChanged"
-                     PreviewKeyDown="OnSearchKeyDown"/>
+            <Border Background="{DynamicResource Bg}" BorderBrush="{DynamicResource LineStrong}" BorderThickness="1" CornerRadius="6" Height="34">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="14" Foreground="{DynamicResource SubText}"
+                               VerticalAlignment="Center" Margin="10,0,6,0"/>
+                    <TextBox x:Name="SearchBox" Grid.Column="1" Style="{StaticResource PlainTextBox}" VerticalContentAlignment="Center"
+                             TextChanged="OnSearchChanged" PreviewKeyDown="OnSearchKeyDown"/>
+                    <TextBlock x:Name="SearchHint" Grid.Column="1" Text="{l:T search_hint}" Foreground="{DynamicResource SubText}"
+                               IsHitTestVisible="False" VerticalAlignment="Center"/>
+                    <Button x:Name="ClearBtn" Grid.Column="2" Style="{StaticResource IconButton}" Content="&#xE711;" FontSize="11"
+                            Width="28" Height="28" Margin="0,0,3,0" Visibility="Collapsed" Click="OnClearSearch"/>
+                </Grid>
+            </Border>
             <TextBlock Text="{l:T app_picker_hint}" Foreground="{DynamicResource SubText}" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap"/>
         </StackPanel>
 
